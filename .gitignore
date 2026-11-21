@@ -1,0 +1,55 @@
+# Android / Gradle / IDE
+.gradle/
+.kotlin/
+**/build/
+**/release/
+.idea/
+.vscode/
+*.iml
+local.properties
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Signing keys, credentials and local settings
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+keystore.properties
+signing.properties
+secrets.properties
+credentials*.json
+google-services.json
+.env
+.env.*
+!.env.example
+
+# Never commit personal vaults, exports, backups or build packages
+*.cxb
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.bak
+*.backup
+*.zip
+*.7z
+*.apk
+*.aab
+*.apks
+*.hprof
+*.log
+backups/
+exports/
+personal-data/
+
+# OS / editor temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
