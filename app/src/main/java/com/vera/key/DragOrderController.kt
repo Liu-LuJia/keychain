@@ -19,9 +19,11 @@ class DragOrderController(
     private val horizontal: Boolean,
     private val readOrder: () -> List<String>,
     private val commitOrder: (List<String>) -> Unit,
-    private val onFinished: () -> Unit = {}
+    private val onFinished: () -> Unit = {},
+    attachListener: Boolean = true
 ) {
     private val views = mutableMapOf<String, View>()
+    private val hitViews = mutableMapOf<String, View>()
     private var original = emptyList<String>()
     private var preview = emptyList<String>()
     private var dragging: String? = null
@@ -47,9 +49,14 @@ class DragOrderController(
     }
 
     init {
-        scroller.setOnDragListener { _, event ->
-            if (event.localState !== this) false else {
-                when (event.action) {
+        if (attachListener) scroller.setOnDragListener { _, event -> handleDrag(event) }
+    }
+
+    // Multiple independent sibling lists can share one vertical scroller.
+    // Only the controller that started the local drag accepts its events.
+    fun handleDrag(event: DragEvent): Boolean {
+        if (event.localState !== this) return false
+        return when (event.action) {
                     DragEvent.ACTION_DRAG_STARTED -> dragging != null
                     DragEvent.ACTION_DRAG_LOCATION -> { pointer = if (horizontal) event.x else event.y; move(); true }
                     DragEvent.ACTION_DRAG_EXITED -> { pointer = Float.NaN; true }
@@ -66,13 +73,12 @@ class DragOrderController(
                     }
                     DragEvent.ACTION_DRAG_ENDED -> { if (dragging != null) finish(false); true }
                     else -> true
-                }
-            }
         }
     }
 
-    fun bind(view: View, id: String, handle: View = view) {
+    fun bind(view: View, id: String, handle: View = view, hitView: View = view) {
         views[id] = view
+        hitViews[id] = hitView
         val listener = View.OnLongClickListener {
             if (VaultSession.isUnlocked() && dragging == null) {
                 original = readOrder().toList()
@@ -97,7 +103,7 @@ class DragOrderController(
         val id = dragging ?: return
         if (pointer.isNaN()) return
         val positions = preview.mapNotNull { item ->
-            val view = views[item] ?: return@mapNotNull null
+            val view = hitViews[item] ?: return@mapNotNull null
             val rect = Rect(0, 0, view.width, view.height)
             scroller.offsetDescendantRectToMyCoords(view, rect)
             val start = if (horizontal) rect.left - scroller.scrollX else rect.top - scroller.scrollY

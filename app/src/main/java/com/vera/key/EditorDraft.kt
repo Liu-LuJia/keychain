@@ -28,8 +28,12 @@ data class EditorDraft(
 
     fun normalizedAccounts(): MutableList<AccountItem> = accounts.map { account ->
         account.copy(label = account.label.trim(), groups = account.groups.mapNotNull { group ->
-            val items = group.items.map { it.copy(type = it.type.trim(), value = it.value.trim(), note = it.note.trim()) }
-                .filterNot { it.isEmpty() }.toMutableList()
+            val items = group.items.map { item ->
+                item.copy(type = item.type.trim(), value = item.value.trim(),
+                    notes = item.notes.map { note ->
+                        BindingNote(note.name.trim().ifEmpty { "备注" }, note.value.trim())
+                    }.filterNot { it.isEmpty() }.toMutableList())
+            }.filterNot { it.isEmpty() }.toMutableList()
             val name = group.name.trim()
             if (items.isEmpty() && name.isEmpty()) null else group.copy(name = name, items = items)
         }.toMutableList())
