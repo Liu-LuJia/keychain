@@ -13,16 +13,23 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
+import android.widget.TextView
 
 class EntryDetailActivity : SecureActivity() {
     private lateinit var entryId: String
     private var selectedAccountId: String? = null
     private var accountDrag: DragOrderController? = null
     private var bindingDrag: DragOrderController? = null
+    private var sorting = false
+    private val sortDrags = mutableListOf<DragOrderController>()
+
+    private data class SortRow(val block: LinearLayout, val header: LinearLayout,
+        val title: TextView, val handle: View, val children: LinearLayout?)
 
     override fun onPause() {
         accountDrag?.cancel()
         bindingDrag?.cancel()
+        sortDrags.forEach { it.cancel() }
         super.onPause()
     }
 
@@ -34,10 +41,12 @@ class EntryDetailActivity : SecureActivity() {
         }
         entryId = intent.getStringExtra("entry_id").orEmpty()
         selectedAccountId = savedInstanceState?.getString("selected_account")
+        sorting = savedInstanceState?.getBoolean("sorting", false) ?: false
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("selected_account", selectedAccountId)
+        outState.putBoolean("sorting", sorting)
         super.onSaveInstanceState(outState)
     }
 
@@ -45,7 +54,7 @@ class EntryDetailActivity : SecureActivity() {
         super.onResume()
         if (!isFinishing && VaultSession.isUnlocked() && ::entryId.isInitialized) {
             runCatching { VaultRepository.reload(this) }
-            render()
+            if (sorting) renderSort() else render()
         }
     }
 
@@ -65,6 +74,8 @@ class EntryDetailActivity : SecureActivity() {
     }
 
     private fun render() {
+        sorting = false
+        cancelSortDrags()
         accountDrag?.cancel()
         bindingDrag?.cancel()
         val entry = VaultRepository.entry(entryId) ?: run { finish(); return }
@@ -77,6 +88,9 @@ class EntryDetailActivity : SecureActivity() {
         }
         val actions = horizontal().apply {
             addView(edit)
+            addView(iconButton(R.drawable.ic_sort, "排序").apply {
+                setOnClickListener { renderSort() }
+            })
             addView(iconButton(R.drawable.ic_delete, "删除平台", Palette.DANGER).apply {
                 setOnClickListener { confirmDelete(entry) }
             })
@@ -169,6 +183,116 @@ class EntryDetailActivity : SecureActivity() {
         setContentView(root)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (sorting) render() else super.onBackPressed()
+    }
+
+    private fun cancelSortDrags() {
+        sortDrags.forEach { it.cancel() }
+        sortDrags.clear()
+    }
+
+    private fun sortRow(name: String, expandable: Boolean): SortRow {
+        val block = vertical()
+        val header = horizontal().apply {
+            minimumHeight = dp(48)
+            background = clickBackground(Palette.SURFACE)
+        }
+        val children = if (expandable) vertical().apply { setPadding(dp(12), 0, 0, 0) } else null
+        if (children != null) {
+            val arrow = iconButton(R.drawable.ic_chevron, "折叠").apply { rotation = 90f }
+            fun toggle() {
+                val expanded = children.visibility != View.VISIBLE
+                children.visibility = if (expanded) View.VISIBLE else View.GONE
+                arrow.rotation = if (expanded) 90f else 0f
+                arrow.contentDescription = if (expanded) "折叠" else "展开"
+                arrow.tooltipText = arrow.contentDescription
+            }
+            arrow.setOnClickListener { toggle() }
+            header.setOnClickListener { toggle() }
+            header.addView(arrow)
+        }
+        val title = bodyText(name).apply { setPadding(dp(12), dp(6), dp(4), dp(6)) }
+        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val handle = iconButton(R.drawable.ic_reorder_handle, "长按拖动排序", Palette.MUTED)
+        header.addView(handle)
+        block.addView(header)
+        children?.let { block.addView(it) }
+        return SortRow(block, header, title, handle, children)
+    }
+
+    private fun sortController(scroller: ScrollView, container: LinearLayout,
+        names: () -> List<Pair<String, String>>, labels: Map<String, TextView>,
+        update: (VaultEntry, List<String>) -> VaultEntry): DragOrderController {
+        val controller = DragOrderController(this, scroller, container, false,
+            readOrder = { names().map { it.first } },
+            commitOrder = { ids -> saveOrder { current -> update(current, ids) } },
+            onFinished = { names().forEach { (id, name) -> labels[id]?.text = name } },
+            attachListener = false)
+        sortDrags += controller
+        return controller
+    }
+
+    private fun renderSort() {
+        if (!VaultSession.isUnlocked()) { finish(); return }
+        accountDrag?.cancel()
+        bindingDrag?.cancel()
+        cancelSortDrags()
+        sorting = true
+        val entry = VaultRepository.entry(entryId) ?: run { finish(); return }
+        val root = vertical().apply { setBackgroundColor(Palette.BG) }
+        root.addView(toolbar("排序", { render() }, textButton("完成").apply {
+            setOnClickListener { render() }
+        }))
+        val content = vertical(8)
+        val scroller = ScrollView(this).apply { addView(content) }
+        val accounts = mutableMapOf<String, TextView>()
+        val accountController = sortController(scroller, content, {
+            VaultRepository.entry(entryId)?.accounts.orEmpty().mapIndexed { i, account ->
+                account.id to account.label.ifBlank { "账号 ${i + 1}" }
+            }
+        }, accounts) { current, ids -> AccountActions.reorder(current, ids) }
+        if (entry.accounts.isEmpty()) content.addView(bodyText("暂无账号", 14f, Palette.MUTED))
+        for ((accountIndex, account) in entry.accounts.withIndex()) {
+            val accountNode = sortRow(account.label.ifBlank { "账号 ${accountIndex + 1}" }, account.groups.isNotEmpty())
+            content.addView(accountNode.block.lp(bottom = 4))
+            accounts[account.id] = accountNode.title
+            accountController.bind(accountNode.block, account.id, accountNode.handle, accountNode.header)
+            val groups = accountNode.children ?: continue
+            val groupLabels = mutableMapOf<String, TextView>()
+            val groupController = sortController(scroller, groups, {
+                VaultRepository.entry(entryId)?.accounts?.firstOrNull { it.id == account.id }?.groups.orEmpty()
+                    .mapIndexed { i, group -> group.id to group.name.ifBlank { "绑定信息 ${i + 1}" } }
+            }, groupLabels) { current, ids -> AccountActions.reorderGroups(current, account.id, ids) }
+            for ((groupIndex, group) in account.groups.withIndex()) {
+                val groupNode = sortRow(group.name.ifBlank { "绑定信息 ${groupIndex + 1}" }, group.items.isNotEmpty())
+                groups.addView(groupNode.block.lp(top = 4))
+                groupLabels[group.id] = groupNode.title
+                groupController.bind(groupNode.block, group.id, groupNode.handle, groupNode.header)
+                val items = groupNode.children ?: continue
+                val itemLabels = mutableMapOf<String, TextView>()
+                val itemController = sortController(scroller, items, {
+                    VaultRepository.entry(entryId)?.accounts?.firstOrNull { it.id == account.id }
+                        ?.groups?.firstOrNull { it.id == group.id }?.items.orEmpty()
+                        .mapIndexed { i, item -> item.id to item.type.ifBlank { "条目 ${i + 1}" } }
+                }, itemLabels) { current, ids -> AccountActions.reorderItems(current, account.id, group.id, ids) }
+                for ((itemIndex, item) in group.items.withIndex()) {
+                    val itemNode = sortRow(item.type.ifBlank { "条目 ${itemIndex + 1}" }, false)
+                    items.addView(itemNode.block.lp(top = 4))
+                    itemLabels[item.id] = itemNode.title
+                    itemController.bind(itemNode.block, item.id, itemNode.handle, itemNode.header)
+                }
+            }
+        }
+        scroller.setOnDragListener { _, event ->
+            val controller = event.localState as? DragOrderController
+            if (controller != null && controller in sortDrags) controller.handleDrag(event) else false
+        }
+        root.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+    }
+
     private fun saveOrder(update: (VaultEntry) -> VaultEntry) {
         check(VaultSession.isUnlocked())
         val current = VaultRepository.data()
@@ -189,7 +313,9 @@ class EntryDetailActivity : SecureActivity() {
             if (item.type.isNotBlank()) card.addView(valueRow("类型", item.type))
             if (item.value.isNotBlank()) card.addView(valueRow("内容", item.value))
             if (item.password.isNotEmpty()) card.addView(valueRow("密码", item.password, true))
-            if (item.note.isNotBlank()) card.addView(valueRow("备注", item.note))
+            item.notes.filterNot { it.isEmpty() }.forEach { note ->
+                card.addView(valueRow(note.name.ifBlank { "备注" }, note.value))
+            }
         }
         card.lp(bottom = 8)
         return card

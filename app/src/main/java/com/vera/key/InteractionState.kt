@@ -35,6 +35,16 @@ object AccountActions {
         return entry.withAccount(account.copy(groups = ids.map { latest.getValue(it) }.toMutableList()), false)
     }
 
+    fun reorderItems(entry: VaultEntry, accountId: String, groupId: String, ids: List<String>): VaultEntry {
+        val account = requireNotNull(entry.accounts.firstOrNull { it.id == accountId })
+        val group = requireNotNull(account.groups.firstOrNull { it.id == groupId })
+        OrderIds.validate(group.items.map { it.id }, ids)
+        val latest = group.items.associateBy { it.id }
+        val reordered = group.copy(items = ids.map { latest.getValue(it) }.toMutableList())
+        val groups = account.groups.map { if (it.id == groupId) reordered else it }.toMutableList()
+        return entry.withAccount(account.copy(groups = groups), false)
+    }
+
     fun remove(entry: VaultEntry, accountId: String): VaultEntry {
         require(entry.accounts.any { it.id == accountId }) { "账号已变化，请重新打开" }
         return entry.copy(accounts = entry.accounts.filterNot { it.id == accountId }.toMutableList(),

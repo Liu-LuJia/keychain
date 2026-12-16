@@ -14,8 +14,10 @@ import android.widget.Toast
 import java.util.UUID
 
 class EntryEditActivity : SecureActivity() {
+    private data class NoteFields(val name: EditText, val value: EditText)
     private data class BindingFields(val id: String, val type: EditText, val value: EditText,
-        val password: EditText, val note: EditText)
+        val password: EditText, val notesContainer: LinearLayout,
+        val notes: MutableList<NoteFields> = mutableListOf())
     private data class GroupFields(val id: String, val name: EditText, val container: LinearLayout,
         val items: MutableList<BindingFields> = mutableListOf())
     private data class AccountFields(val id: String, val label: EditText, val container: LinearLayout,
@@ -235,8 +237,8 @@ class EntryEditActivity : SecureActivity() {
         val type = field("绑定类型").apply { setText(binding?.type.orEmpty()); watch(this) }
         val value = field("绑定内容").apply { setText(binding?.value.orEmpty()); watch(this) }
         val password = field("绑定密码", password = true).apply { setText(binding?.password.orEmpty()); watch(this) }
-        val note = field("备注", multiline = true).apply { setText(binding?.note.orEmpty()); watch(this) }
-        val item = BindingFields(binding?.id ?: UUID.randomUUID().toString(), type, value, password, note)
+        val notesContainer = vertical()
+        val item = BindingFields(binding?.id ?: UUID.randomUUID().toString(), type, value, password, notesContainer)
         val header = horizontal()
         header.addView(type, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(iconButton(R.drawable.ic_delete, "移除条目", Palette.DANGER).apply {
@@ -263,9 +265,34 @@ class EntryEditActivity : SecureActivity() {
         }
         passwordRow.addView(toggle)
         box.addView(passwordRow.lp(top = 6))
-        box.addView(note.lp(top = 6))
+        box.addView(notesContainer.lp(top = 6))
+        (binding?.notes ?: listOf(BindingNote())).forEach { addNote(item, it) }
+        box.addView(textButton("添加备注").apply {
+            setOnClickListener { addNote(item, BindingNote()) }
+        })
         group.items += item
         group.container.addView(box.lp(bottom = 8))
+        scheduleDraft()
+    }
+
+    private fun addNote(item: BindingFields, note: BindingNote) {
+        val box = vertical()
+        val name = field("备注名称").apply { setText(note.name); watch(this) }
+        val value = field("备注内容", multiline = true).apply { setText(note.value); watch(this) }
+        val fields = NoteFields(name, value)
+        val header = horizontal()
+        header.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(iconButton(R.drawable.ic_delete, "移除备注", Palette.DANGER).apply {
+            setOnClickListener {
+                confirmRemove("移除这条备注？", "保存后将删除这条备注的名称和内容。") {
+                    item.notes.remove(fields); item.notesContainer.removeView(box)
+                }
+            }
+        })
+        box.addView(header)
+        box.addView(value.lp(top = 4))
+        item.notes += fields
+        item.notesContainer.addView(box.lp(bottom = 6))
         scheduleDraft()
     }
 
@@ -297,7 +324,9 @@ class EntryEditActivity : SecureActivity() {
             AccountItem(account.id, account.label.text.toString(), account.groups.map { group ->
                 BindingGroup(group.id, group.name.text.toString(), group.items.map { item ->
                     BindingItem(item.id, item.type.text.toString(), item.value.text.toString(),
-                        item.password.text.toString(), item.note.text.toString())
+                        item.password.text.toString(), item.notes.map { note ->
+                            BindingNote(note.name.text.toString(), note.value.text.toString())
+                        }.toMutableList())
                 }.toMutableList())
             }.toMutableList())
         }.toMutableList(), scrollY = scroll?.scrollY ?: 0, updatedAt = System.currentTimeMillis(), publishing = false)

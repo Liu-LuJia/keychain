@@ -4,14 +4,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class BindingNote(val name: String = "备注", val value: String = "") {
+    fun isEmpty() = value.isBlank() && (name.isBlank() || name.trim() == "备注")
+}
+
 data class BindingItem(
     var id: String = UUID.randomUUID().toString(),
     var type: String = "",
     var value: String = "",
     var password: String = "",
-    var note: String = ""
+    var notes: MutableList<BindingNote> = mutableListOf()
 ) {
-    fun isEmpty() = type.isBlank() && value.isBlank() && password.isEmpty() && note.isBlank()
+    fun isEmpty() = type.isBlank() && value.isBlank() && password.isEmpty() && notes.all { it.isEmpty() }
 }
 
 data class BindingGroup(
@@ -27,7 +31,8 @@ data class AccountItem(
 ) {
     fun matches(query: String): Boolean = label.contains(query, true) || groups.any { group ->
         group.name.contains(query, true) || group.items.any {
-            it.type.contains(query, true) || it.value.contains(query, true) || it.note.contains(query, true)
+            it.type.contains(query, true) || it.value.contains(query, true) ||
+                it.notes.any { note -> note.name.contains(query, true) || note.value.contains(query, true) }
         }
     }
 }
@@ -52,9 +57,16 @@ data class VaultEntry(
 data class VaultData(val entries: MutableList<VaultEntry> = mutableListOf())
 
 object VaultJson {
-    // Only decrypted content becomes v2; the encrypted .cxb envelope remains v1.
-    // Older apps must refuse this content instead of silently dropping grouped fields.
+    // The encrypted .cxb envelope remains v1. Only payloads that cannot be
+    // represented losslessly as a single default note use decrypted format 3.
+    // Keeping the old encoding for representable data also preserves v2 draft fingerprints.
     fun encode(data: VaultData): String {
+        val format = if (data.entries.all { entry -> entry.accounts.all { account ->
+            account.groups.all { group -> group.items.all { item ->
+                item.notes.isEmpty() || (item.notes.size == 1 &&
+                    item.notes.single().name == "备注" && item.notes.single().value.isNotEmpty())
+            } }
+        } }) 2 else 3
         val entries = JSONArray()
         data.entries.forEach { entry ->
             val accounts = JSONArray()
@@ -63,8 +75,18 @@ object VaultJson {
                 account.groups.forEach { group ->
                     val items = JSONArray()
                     group.items.forEach { item ->
-                        items.put(JSONObject().put("id", item.id).put("type", item.type)
-                            .put("value", item.value).put("password", item.password).put("note", item.note))
+                        val encoded = JSONObject().put("id", item.id).put("type", item.type)
+                            .put("value", item.value).put("password", item.password)
+                        if (format == 2) {
+                            encoded.put("note", item.notes.singleOrNull()?.value.orEmpty())
+                        } else {
+                            val notes = JSONArray()
+                            item.notes.forEach { note ->
+                                notes.put(JSONObject().put("name", note.name).put("value", note.value))
+                            }
+                            encoded.put("notes", notes)
+                        }
+                        items.put(encoded)
                     }
                     groups.put(JSONObject().put("id", group.id).put("name", group.name).put("items", items))
                 }
@@ -73,13 +95,13 @@ object VaultJson {
             entries.put(JSONObject().put("id", entry.id).put("name", entry.name)
                 .put("createdAt", entry.createdAt).put("updatedAt", entry.updatedAt).put("accounts", accounts))
         }
-        return JSONObject().put("format", 2).put("entries", entries).toString()
+        return JSONObject().put("format", format).put("entries", entries).toString()
     }
 
     fun decode(text: String): VaultData {
         val root = JSONObject(text)
         val format = root.optInt("format", 1)
-        require(format in 1..2) { "不支持的数据格式，请使用更新版本" }
+        require(format in 1..3) { "不支持的数据格式，请使用更新版本" }
         val result = VaultData()
         val entries = root.optJSONArray("entries") ?: JSONArray()
         for (i in 0 until entries.length()) {
@@ -90,15 +112,15 @@ object VaultJson {
                 val account = accounts.getJSONObject(j)
                 val id = account.optString("id", UUID.randomUUID().toString())
                 val groups = mutableListOf<BindingGroup>()
-                if (format == 2) {
+                if (format >= 2) {
                     val array = account.getJSONArray("groups")
                     for (k in 0 until array.length()) {
                         val group = array.getJSONObject(k)
                         groups += BindingGroup(group.optString("id", UUID.randomUUID().toString()),
-                            group.optString("name"), readItems(group.getJSONArray("items")))
+                            group.optString("name"), readItems(group.getJSONArray("items"), format))
                     }
                 } else {
-                    val items = readItems(account.optJSONArray("bindings") ?: JSONArray())
+                    val items = readItems(account.optJSONArray("bindings") ?: JSONArray(), format)
                     val username = account.optString("username")
                     if (items.isEmpty() && username.isNotBlank()) {
                         items += BindingItem(id = "$id-legacy-username", type = "账号", value = username)
@@ -107,7 +129,7 @@ object VaultJson {
                     val password = account.optString("password")
                     val note = account.optString("note")
                     if (password.isNotEmpty() || note.isNotBlank()) {
-                        items += BindingItem(id = "$id-legacy-secret", password = password, note = note)
+                        items += BindingItem(id = "$id-legacy-secret", password = password, notes = legacyNotes(note))
                     }
                     if (items.isNotEmpty()) groups += BindingGroup("$id-legacy-group", "", items)
                 }
@@ -120,10 +142,20 @@ object VaultJson {
         return result
     }
 
-    private fun readItems(array: JSONArray): MutableList<BindingItem> =
+    private fun legacyNotes(value: String): MutableList<BindingNote> =
+        if (value.isEmpty()) mutableListOf() else mutableListOf(BindingNote(value = value))
+
+    private fun readItems(array: JSONArray, format: Int): MutableList<BindingItem> =
         (0 until array.length()).map { index ->
             val item = array.getJSONObject(index)
+            val notes = if (format == 3) {
+                val encoded = item.getJSONArray("notes")
+                (0 until encoded.length()).map { noteIndex ->
+                    val note = encoded.getJSONObject(noteIndex)
+                    BindingNote(note.getString("name"), note.getString("value"))
+                }.toMutableList()
+            } else legacyNotes(item.optString("note"))
             BindingItem(item.optString("id", UUID.randomUUID().toString()), item.optString("type"),
-                item.optString("value"), item.optString("password"), item.optString("note"))
+                item.optString("value"), item.optString("password"), notes)
         }.toMutableList()
 }
