@@ -1,0 +1,21 @@
+name: Verify platform sorting and notes
+on:
+  push:
+    branches:
+      - verify/platform-tree-sort-notes
+permissions:
+  contents: read
+jobs:
+  android-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+      - name: Compile, lint, and run unit tests
+        run: bash ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --no-daemon
