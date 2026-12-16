@@ -542,9 +542,7 @@ class MainActivity : SecureActivity() {
             }
             requestCode == REQ_AUTO_BACKUP_FOLDER && resultCode == RESULT_OK -> {
                 val uri = data?.data ?: return
-                val grantedFlags = (data.flags and
-                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
-                runCatching { contentResolver.takePersistableUriPermission(uri, grantedFlags) }
+                runCatching { persistAutoBackupFolderPermission(uri, data.flags) }
                     .onFailure {
                         toast("无法保存文件夹权限，请重新选择")
                         return
@@ -558,6 +556,15 @@ class MainActivity : SecureActivity() {
                 refreshList()
             }
         }
+    }
+
+    // The mask permits only the two URI grant flags. Lint cannot infer this
+    // from a runtime Intent.flags bitmask; keep the suppression at this call only.
+    @android.annotation.SuppressLint("WrongConstant")
+    private fun persistAutoBackupFolderPermission(uri: Uri, intentFlags: Int) {
+        val grantedFlags = intentFlags and
+            (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        contentResolver.takePersistableUriPermission(uri, grantedFlags)
     }
 
     private fun writeBackup(uri: Uri?) {
